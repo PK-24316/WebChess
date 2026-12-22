@@ -19,6 +19,8 @@
     markedSquares: new Set(),
     replayIndex: null, // null = live position
     recordedFinishKey: "",
+    botTimer: null,
+    botThinking: false,
     pollTimer: null,
     clockTimer: null,
     lastSyncTs: 0,
@@ -363,6 +365,7 @@
 
     renderAll();
     startTimers();
+    maybeScheduleBotMove();
   }
 
   function leaveToLobby() {
@@ -429,8 +432,71 @@
   function stopTimers() {
     if (app.pollTimer) clearInterval(app.pollTimer);
     if (app.clockTimer) clearInterval(app.clockTimer);
+    if (app.botTimer) clearTimeout(app.botTimer);
     app.pollTimer = null;
     app.clockTimer = null;
+    app.botTimer = null;
+    app.botThinking = false;
+  }
+
+  function isBotTurn(room) {
+    if (!room || room.mode !== "bot" || room.state.status !== "active") return false;
+    return room.role !== room.state.turn && (room.role === "w" || room.role === "b");
+  }
+
+  function maybeScheduleBotMove() {
+    if (app.botTimer) {
+      clearTimeout(app.botTimer);
+      app.botTimer = null;
+    }
+    if (!isBotTurn(app.room)) {
+      app.botThinking = false;
+      return;
+    }
+
+    app.botThinking = true;
+    renderSidebar();
+
+    // Realistic human-like think delay (bot's clock ticks down during this!)
+    const diff = app.room.bot_difficulty || "medium";
+    const [minMs, maxMs] =
+      diff === "easy" ? [750, 1450] : diff === "hard" ? [1200, 2400] : [950, 1900];
+    let delay = Math.floor(minMs + Math.random() * (maxMs - minMs));
+
+    // Don't intentionally flag itself if very low on time
+    const botColor = app.room.state.turn;
+    const botRem = botColor === "w" ? app.room.white_time_ms : app.room.black_time_ms;
+    if (app.room.time_control_sec > 0 && botRem > 0) {
+      delay = Math.min(delay, Math.max(350, Math.floor(botRem * 0.35)));
+    }
+
+    const activeCode = app.code;
+    app.botTimer = setTimeout(async () => {
+      app.botTimer = null;
+      if (app.code !== activeCode || !isBotTurn(app.room)) {
+        app.botThinking = false;
+        return;
+      }
+      try {
+        const res = await fetch(`/api/rooms/${encodeURIComponent(app.code)}/bot-move`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ token: app.token }),
+        });
+        const data = await res.json();
+        if (res.ok && app.code === activeCode) {
+          app.room = data.room;
+          app.lastSyncTs = Date.now();
+          app.lastMoveCount = data.room.move_count;
+          app.botThinking = false;
+          playMoveSound(data.room);
+          recordMatchResultIfFinished(data.room);
+          renderAll();
+        }
+      } catch {
+        app.botThinking = false;
+      }
+    }, delay);
   }
 
   function startTimers() {
@@ -688,8 +754,12 @@
     } else if (room.mode === "online" && !(room.white_joined && room.black_joined)) {
       banner = "Waiting for opponent to join — share the room link!";
     } else if (state.status === "active") {
-      const turnLabel = state.turn === "w" ? "White" : "Black";
-      banner = state.in_check ? `${turnLabel} to move — CHECK!` : `${turnLabel} to move`;
+      if (app.botThinking && isBotTurn(room)) {
+        banner = "🤖 PK Bot is thinking...";
+      } else {
+        const turnLabel = state.turn === "w" ? "White" : "Black";
+        banner = state.in_check ? `${turnLabel} to move — CHECK!` : `${turnLabel} to move`;
+      }
     } else if (state.status === "checkmate") {
       banner = `Checkmate! ${state.winner === "w" ? "White" : "Black"} wins 🏆`;
     } else if (state.status === "stalemate") {
@@ -866,6 +936,7 @@
       playMoveSound(data.room);
       recordMatchResultIfFinished(data.room);
       renderAll();
+      maybeScheduleBotMove();
     } catch {
       showToast("Network error sending move.");
     }
@@ -1066,6 +1137,7 @@
       applyAutoFlipForRoom(data.room);
       showToast("Rematch started!");
       renderAll();
+      maybeScheduleBotMove();
     }
   });
 

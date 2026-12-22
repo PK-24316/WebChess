@@ -182,10 +182,6 @@ def api_create_room():
         else:
             black_name, black_token = player_name, token
             white_name, white_token = bot_label, "BOT"
-            # Bot plays White's opening move immediately
-            bm = choose_bot_move(state, bot_difficulty)
-            if bm:
-                state = apply_move(state, bm["from"], bm["to"], "Q")
     else:  # local pass & play
         white_name = player_name
         black_name = (data.get("opponent_name") or "Player 2").strip()[:28] or "Player 2"
@@ -384,12 +380,68 @@ def api_make_move(code: str):
 
         now = time.time()
 
-        # If playing against Bot and game is still active, reply immediately
-        if row["mode"] == "bot" and state["status"] == "active":
-            bot_move = choose_bot_move(state, row["bot_difficulty"])
-            if bot_move:
-                state = apply_move(state, bot_move["from"], bot_move["to"], "Q")
+        conn.execute(
+            """
+            UPDATE rooms
+            SET white_time_ms = ?, black_time_ms = ?, last_move_ts = ?,
+                draw_offer_by = '', state_json = ?, updated_at = ?
+            WHERE code = ?
+            """,
+            (w_ms, b_ms, now, json.dumps(state), now, code),
+        )
+        conn.commit()
+        updated = conn.execute("SELECT * FROM rooms WHERE code = ?", (code,)).fetchone()
 
+    return _no_cache({"room": _serialize_room(updated, token)})
+
+
+@app.route("/api/rooms/<code>/bot-move", methods=["POST"])
+def api_bot_move(code: str):
+    code = code.strip().upper()
+    data = request.get_json(silent=True) or {}
+    token = (data.get("token") or "").strip()
+
+    with get_connection() as conn:
+        row = conn.execute("SELECT * FROM rooms WHERE code = ?", (code,)).fetchone()
+        if not row:
+            return _no_cache({"error": "Room not found."}, 404)
+        if row["mode"] != "bot":
+            return _no_cache({"error": "Not a bot game."}, 400)
+
+        state = json.loads(row["state_json"])
+        if state.get("status") != "active":
+            return _no_cache({"room": _serialize_room(row, token)})
+
+        bot_color = "w" if row["white_token"] == "BOT" else "b"
+        if state["turn"] != bot_color:
+            return _no_cache({"room": _serialize_room(row, token)})
+
+        # Deduct the bot's real elapsed thinking time from its clock
+        w_ms, b_ms, timeout_winner = _live_clocks(row, state)
+        if timeout_winner:
+            state["status"] = "timeout"
+            state["winner"] = timeout_winner
+            conn.execute(
+                "UPDATE rooms SET white_time_ms = ?, black_time_ms = ?, state_json = ?, updated_at = ? WHERE code = ?",
+                (w_ms, b_ms, json.dumps(state), time.time(), code),
+            )
+            conn.commit()
+            updated = conn.execute("SELECT * FROM rooms WHERE code = ?", (code,)).fetchone()
+            return _no_cache({"room": _serialize_room(updated, token)})
+
+        bot_move = choose_bot_move(state, row["bot_difficulty"])
+        if bot_move:
+            state = apply_move(state, bot_move["from"], bot_move["to"], "Q")
+
+        # Also deduct engine compute time + apply increment fairly
+        inc_ms = int(row["increment_sec"]) * 1000
+        if int(row["time_control_sec"]) > 0 and len(state["moves"]) > 1:
+            if bot_color == "w":
+                w_ms += inc_ms
+            else:
+                b_ms += inc_ms
+
+        now = time.time()
         conn.execute(
             """
             UPDATE rooms
@@ -497,12 +549,6 @@ def api_rematch(code: str):
         state = new_game_state()
         init_ms = int(row["time_control_sec"]) * 1000
         now = time.time()
-
-        # If bot plays White, make opening move
-        if row["mode"] == "bot" and row["white_token"] == "BOT":
-            bm = choose_bot_move(state, row["bot_difficulty"])
-            if bm:
-                state = apply_move(state, bm["from"], bm["to"], "Q")
 
         conn.execute(
             """
