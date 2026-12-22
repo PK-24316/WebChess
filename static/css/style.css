@@ -673,6 +673,86 @@ select:focus {
   background: var(--primary-soft);
 }
 
+/* Game Over Center Modal */
+.gameover-card {
+  position: relative;
+  width: min(420px, 94vw);
+  padding: 2rem 1.75rem 1.65rem;
+  border-top: 5px solid var(--primary);
+  animation: popIn 0.24s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+@keyframes popIn {
+  from { opacity: 0; transform: scale(0.92) translateY(8px); }
+  to { opacity: 1; transform: scale(1) translateY(0); }
+}
+
+.gameover-close {
+  position: absolute;
+  top: 0.85rem;
+  right: 0.85rem;
+  width: 32px;
+  height: 32px;
+  border-radius: 8px;
+  border: 1px solid var(--border-strong);
+  background: var(--surface-alt);
+  color: var(--text);
+  cursor: pointer;
+}
+
+.gameover-icon {
+  font-size: 3rem;
+  line-height: 1;
+  margin-bottom: 0.6rem;
+}
+
+.gameover-title {
+  margin: 0 0 0.25rem;
+  font-size: 1.6rem;
+  letter-spacing: -0.02em;
+}
+
+.gameover-reason {
+  margin: 0 0 1.25rem;
+  font-size: 0.96rem;
+  font-weight: 600;
+}
+
+.gameover-meta {
+  display: grid;
+  grid-template-columns: 0.6fr 1.4fr;
+  gap: 0.65rem;
+  margin-bottom: 1.35rem;
+}
+
+.gameover-meta > div {
+  background: var(--surface-alt);
+  border-radius: var(--radius-sm);
+  padding: 0.6rem 0.7rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.15rem;
+}
+
+.gameover-meta strong {
+  font-size: 0.92rem;
+  color: var(--primary);
+}
+
+.gameover-meta span {
+  font-size: 0.72rem;
+  color: var(--text-muted);
+  text-transform: uppercase;
+  font-family: var(--font-mono);
+}
+
+.gameover-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 0.55rem;
+}
+
 .toast-container {
   position: fixed;
   right: 1rem;

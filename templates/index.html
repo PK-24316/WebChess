@@ -326,6 +326,25 @@
     </div>
   </div>
 
+  <!-- Game Over Pop-up Modal -->
+  <div id="gameover-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="gameover-title">
+    <div class="modal-card gameover-card">
+      <button type="button" id="gameover-close-btn" class="gameover-close" aria-label="Close">✕</button>
+      <div id="gameover-icon" class="gameover-icon" aria-hidden="true">🏆</div>
+      <h2 id="gameover-title" class="gameover-title">White Wins!</h2>
+      <p id="gameover-reason" class="gameover-reason muted">By Checkmate</p>
+      <div class="gameover-meta">
+        <div><strong id="gameover-moves">0</strong><span>Moves</span></div>
+        <div><strong id="gameover-opening">Starting Position</strong><span>Opening</span></div>
+      </div>
+      <div class="gameover-actions">
+        <button type="button" id="gameover-rematch-btn" class="btn btn-primary">↻ Rematch</button>
+        <button type="button" id="gameover-review-btn" class="btn btn-secondary">Review Board</button>
+        <button type="button" id="gameover-lobby-btn" class="btn btn-secondary">Lobby</button>
+      </div>
+    </div>
+  </div>
+
   <!-- Toast Container -->
   <div id="toast-container" class="toast-container" aria-live="polite"></div>
 

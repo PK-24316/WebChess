@@ -79,6 +79,16 @@
   const chatInput = document.getElementById("chat-input");
   const promoModal = document.getElementById("promo-modal");
   const promoGrid = document.getElementById("promo-grid");
+  const gameoverModal = document.getElementById("gameover-modal");
+  const gameoverCloseBtn = document.getElementById("gameover-close-btn");
+  const gameoverIcon = document.getElementById("gameover-icon");
+  const gameoverTitle = document.getElementById("gameover-title");
+  const gameoverReason = document.getElementById("gameover-reason");
+  const gameoverMoves = document.getElementById("gameover-moves");
+  const gameoverOpening = document.getElementById("gameover-opening");
+  const gameoverRematchBtn = document.getElementById("gameover-rematch-btn");
+  const gameoverReviewBtn = document.getElementById("gameover-review-btn");
+  const gameoverLobbyBtn = document.getElementById("gameover-lobby-btn");
   const toastContainer = document.getElementById("toast-container");
   const themeToggle = document.getElementById("theme-toggle");
   const themeIcon = document.getElementById("theme-icon");
@@ -162,6 +172,52 @@
     }
     localStorage.setItem("pk-chess-stats", JSON.stringify(stats));
     renderStats();
+    openGameOverModal(room);
+  }
+
+  function openGameOverModal(room) {
+    if (!gameoverModal || !room) return;
+    const st = room.state;
+    const wName = room.white_name || "White";
+    const bName = room.black_name || "Black";
+
+    let icon = "🏆";
+    let title = "Game Over";
+    let reason = "";
+
+    if (st.winner === "draw") {
+      icon = "🤝";
+      title = "Game Drawn";
+      if (st.status === "stalemate") reason = "By Stalemate";
+      else if (st.status === "draw_50") reason = "By 50-Move Rule";
+      else if (st.status === "draw_material") reason = "By Insufficient Material";
+      else reason = "By Agreement";
+    } else {
+      const winnerLabel = st.winner === "w" ? `${wName} (White)` : `${bName} (Black)`;
+      title = `${winnerLabel} Wins!`;
+      if (st.status === "checkmate") {
+        icon = "🏆";
+        reason = "By Checkmate";
+      } else if (st.status === "timeout") {
+        icon = "⏱";
+        reason = "On Time";
+      } else if (st.status === "resigned") {
+        icon = "⚑";
+        reason = "By Resignation";
+      }
+    }
+
+    if (gameoverIcon) gameoverIcon.textContent = icon;
+    if (gameoverTitle) gameoverTitle.textContent = title;
+    if (gameoverReason) gameoverReason.textContent = reason;
+    if (gameoverMoves) gameoverMoves.textContent = String(room.move_count || 0);
+    if (gameoverOpening) gameoverOpening.textContent = room.opening || "Starting Position";
+    gameoverRematchBtn?.classList.toggle("hidden", room.role === "spectator");
+    gameoverModal.classList.remove("hidden");
+  }
+
+  function closeGameOverModal() {
+    gameoverModal?.classList.add("hidden");
   }
 
   function playTone(freq, duration = 0.08, type = "sine", gainVal = 0.09) {
@@ -829,6 +885,16 @@
     bottomClock.textContent = formatClock(bottomMs, tc);
     topClock.classList.toggle("low-time", tc > 0 && topMs < 30000);
     bottomClock.classList.toggle("low-time", tc > 0 && bottomMs < 30000);
+
+    // If a clock hits 0 locally while active, sync with server immediately to trigger timeout modal
+    if (tc > 0 && state.status === "active" && room.move_count > 0 && (wMs === 0 || bMs === 0)) {
+      if (!app._timeoutSyncing) {
+        app._timeoutSyncing = true;
+        pollRoom().finally(() => {
+          app._timeoutSyncing = false;
+        });
+      }
+    }
   }
 
   function renderSidebar() {
@@ -1169,7 +1235,25 @@
     setReplay(cur + 1);
   });
 
+  gameoverCloseBtn?.addEventListener("click", closeGameOverModal);
+  gameoverReviewBtn?.addEventListener("click", closeGameOverModal);
+  gameoverModal?.addEventListener("click", (e) => {
+    if (e.target === gameoverModal) closeGameOverModal();
+  });
+  gameoverLobbyBtn?.addEventListener("click", () => {
+    closeGameOverModal();
+    leaveToLobby();
+  });
+  gameoverRematchBtn?.addEventListener("click", () => {
+    closeGameOverModal();
+    rematchBtn?.click();
+  });
+
   document.addEventListener("keydown", (e) => {
+    if (e.key === "Escape" && gameoverModal && !gameoverModal.classList.contains("hidden")) {
+      closeGameOverModal();
+      return;
+    }
     if (!app.room || document.activeElement?.tagName === "INPUT") return;
     if (e.key === "ArrowLeft") {
       e.preventDefault();
