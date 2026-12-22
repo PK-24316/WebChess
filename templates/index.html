@@ -1,0 +1,269 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="light" data-accent="violet">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>PK-24/06 Web Chess — Multiplayer, Bot &amp; Pass-and-Play</title>
+  <meta name="description" content="Multiplayer Web Chess built with Python (Flask) and JavaScript by Pholosho Kwetepane (PK-24/06)." />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link
+    href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@500;600;700&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap"
+    rel="stylesheet"
+  />
+  <link rel="stylesheet" href="{{ url_for('static', filename='css/style.css') }}" />
+</head>
+<body>
+  <header class="navbar">
+    <div class="container nav-inner">
+      <a href="/" class="brand" id="brand-home-btn">
+        <span class="brand-mark">♞</span>
+        <span class="brand-name">PK-24/06 · Chess</span>
+      </a>
+      <div class="nav-actions">
+        <div class="accent-picker" role="group" aria-label="Accent color">
+          <button type="button" class="accent-swatch" data-accent-choice="violet" style="background:#8063a8;" title="Violet"></button>
+          <button type="button" class="accent-swatch" data-accent-choice="blue" style="background:#2563eb;" title="Blue"></button>
+          <button type="button" class="accent-swatch" data-accent-choice="sage" style="background:#3f7d58;" title="Sage"></button>
+          <button type="button" class="accent-swatch" data-accent-choice="amber" style="background:#b4690e;" title="Amber"></button>
+          <button type="button" class="accent-swatch" data-accent-choice="rose" style="background:#b84a62;" title="Rose"></button>
+        </div>
+        <button id="sound-toggle" class="icon-btn" type="button" title="Toggle sound effects" aria-label="Toggle sound">
+          <span id="sound-icon">🔊</span>
+        </button>
+        <button id="theme-toggle" class="icon-btn" type="button" title="Toggle light/dark theme" aria-label="Toggle theme">
+          <span id="theme-icon">☾</span>
+        </button>
+        <button id="lobby-btn" class="btn btn-secondary btn-sm hidden" type="button">Lobby</button>
+      </div>
+    </div>
+  </header>
+
+  <main class="container app-main">
+    <!-- Lobby View -->
+    <section id="lobby-view" class="lobby-grid">
+      <div class="lobby-intro">
+        <span class="eyebrow">PK-24/06 · Full-Stack Python &amp; JS</span>
+        <h1>Play Chess Online, vs AI, or Pass &amp; Play.</h1>
+        <p class="muted">
+          Server-authoritative FIDE chess engine built in Python (Flask) with real-time room codes, chess clocks, castling, en passant, promotion, and an Alpha-Beta AI bot.
+        </p>
+        <div class="feature-pills">
+          <span class="pill">♟ Full Legal Rules</span>
+          <span class="pill">🔗 6-Char Invite Codes</span>
+          <span class="pill">🤖 3 Bot Levels</span>
+          <span class="pill">⏱ Live Chess Clocks</span>
+        </div>
+      </div>
+
+      <div class="lobby-card">
+        <div class="mode-tabs" role="tablist">
+          <button type="button" class="mode-tab active" data-mode="online" role="tab">Online</button>
+          <button type="button" class="mode-tab" data-mode="bot" role="tab">vs Bot</button>
+          <button type="button" class="mode-tab" data-mode="local" role="tab">Pass &amp; Play</button>
+        </div>
+
+        <!-- Online Tab -->
+        <div id="panel-online" class="mode-panel">
+          <form id="create-online-form" class="chess-form">
+            <div class="form-group">
+              <label for="online-name">Your Name</label>
+              <input type="text" id="online-name" value="Pholosho" maxlength="28" required />
+            </div>
+            <div class="form-row-2">
+              <div class="form-group">
+                <label for="online-color">Play As</label>
+                <select id="online-color">
+                  <option value="w">White</option>
+                  <option value="b">Black</option>
+                  <option value="random">Random</option>
+                </select>
+              </div>
+              <div class="form-group">
+                <label for="online-time">Time Control</label>
+                <select id="online-time">
+                  <option value="600:0" selected>10 min (Rapid)</option>
+                  <option value="300:0">5 min (Blitz)</option>
+                  <option value="180:2">3+2 (Blitz)</option>
+                  <option value="900:5">15+5 (Classical)</option>
+                  <option value="0:0">Untimed</option>
+                </select>
+              </div>
+            </div>
+            <button type="submit" class="btn btn-primary btn-full">Create Online Room</button>
+          </form>
+
+          <div class="divider"><span>or join a friend's room</span></div>
+
+          <form id="join-room-form" class="join-row">
+            <input
+              type="text"
+              id="join-code-input"
+              placeholder="Room code (e.g. A7K9M2)"
+              maxlength="8"
+              style="text-transform: uppercase; font-family: var(--font-mono);"
+              required
+            />
+            <button type="submit" class="btn btn-secondary">Join</button>
+          </form>
+        </div>
+
+        <!-- Bot Tab -->
+        <div id="panel-bot" class="mode-panel hidden">
+          <form id="create-bot-form" class="chess-form">
+            <div class="form-group">
+              <label for="bot-player-name">Your Name</label>
+              <input type="text" id="bot-player-name" value="Pholosho" maxlength="28" required />
+            </div>
+            <div class="form-row-2">
+              <div class="form-group">
+                <label for="bot-difficulty">Bot Strength</label>
+                <select id="bot-difficulty">
+                  <option value="easy">Easy</option>
+                  <option value="medium" selected>Medium (Alpha-Beta)</option>
+                  <option value="hard">Hard (3-Ply AI)</option>
+                </select>
+              </div>
+              <div class="form-group">
+                <label for="bot-color">Play As</label>
+                <select id="bot-color">
+                  <option value="w">White</option>
+                  <option value="b">Black</option>
+                  <option value="random">Random</option>
+                </select>
+              </div>
+            </div>
+            <div class="form-group">
+              <label for="bot-time">Time Control</label>
+              <select id="bot-time">
+                <option value="0:0" selected>Untimed</option>
+                <option value="600:0">10 min (Rapid)</option>
+                <option value="300:0">5 min (Blitz)</option>
+              </select>
+            </div>
+            <button type="submit" class="btn btn-primary btn-full">Start Game vs Bot</button>
+          </form>
+        </div>
+
+        <!-- Local Pass & Play Tab -->
+        <div id="panel-local" class="mode-panel hidden">
+          <form id="create-local-form" class="chess-form">
+            <div class="form-row-2">
+              <div class="form-group">
+                <label for="local-white">White Player</label>
+                <input type="text" id="local-white" value="Player 1" maxlength="28" required />
+              </div>
+              <div class="form-group">
+                <label for="local-black">Black Player</label>
+                <input type="text" id="local-black" value="Player 2" maxlength="28" required />
+              </div>
+            </div>
+            <div class="form-group">
+              <label for="local-time">Time Control</label>
+              <select id="local-time">
+                <option value="600:0" selected>10 min (Rapid)</option>
+                <option value="300:0">5 min (Blitz)</option>
+                <option value="0:0">Untimed</option>
+              </select>
+            </div>
+            <button type="submit" class="btn btn-primary btn-full">Start Pass &amp; Play</button>
+          </form>
+        </div>
+      </div>
+    </section>
+
+    <!-- Active Game View -->
+    <section id="game-view" class="game-layout hidden">
+      <div class="board-column">
+        <!-- Top Player Bar -->
+        <div class="player-bar" id="top-player-bar">
+          <div class="player-info">
+            <span class="player-dot" id="top-color-dot"></span>
+            <div>
+              <strong id="top-player-name">Black</strong>
+              <div class="captured-row" id="top-captured"></div>
+            </div>
+          </div>
+          <div class="clock-box" id="top-clock">--:--</div>
+        </div>
+
+        <!-- 8x8 Chessboard -->
+        <div class="board-shell">
+          <div id="chessboard" class="chessboard" role="grid" aria-label="Chessboard"></div>
+        </div>
+
+        <!-- Bottom Player Bar -->
+        <div class="player-bar" id="bottom-player-bar">
+          <div class="player-info">
+            <span class="player-dot" id="bottom-color-dot"></span>
+            <div>
+              <strong id="bottom-player-name">White</strong>
+              <div class="captured-row" id="bottom-captured"></div>
+            </div>
+          </div>
+          <div class="clock-box" id="bottom-clock">--:--</div>
+        </div>
+      </div>
+
+      <!-- Right Sidebar -->
+      <aside class="side-panel">
+        <!-- Room & Invite Box -->
+        <div class="panel-card" id="room-share-card">
+          <div class="room-head">
+            <div>
+              <span class="eyebrow" style="margin:0;">Room Code</span>
+              <div class="room-code" id="display-room-code">------</div>
+            </div>
+            <button type="button" id="copy-invite-btn" class="btn btn-primary btn-sm">Copy Invite Link</button>
+          </div>
+          <p id="room-role-hint" class="muted" style="margin:0.5rem 0 0; font-size:0.82rem;"></p>
+        </div>
+
+        <!-- Status Banner -->
+        <div class="status-banner" id="game-status-banner">White to move</div>
+
+        <!-- Incoming Draw Offer -->
+        <div id="draw-offer-banner" class="panel-card draw-offer-card hidden">
+          <p style="margin:0 0 0.6rem; font-weight:600;">Opponent offered a draw.</p>
+          <div class="action-row">
+            <button type="button" id="accept-draw-btn" class="btn btn-primary btn-sm">Accept</button>
+            <button type="button" id="decline-draw-btn" class="btn btn-secondary btn-sm">Decline</button>
+          </div>
+        </div>
+
+        <!-- Move History -->
+        <div class="panel-card moves-card">
+          <div class="moves-head">
+            <strong>Move History</strong>
+            <span class="muted" id="move-count-label" style="font-family:var(--font-mono); font-size:0.78rem;">0 moves</span>
+          </div>
+          <div id="moves-list" class="moves-list"></div>
+        </div>
+
+        <!-- Game Controls -->
+        <div class="panel-card controls-card">
+          <div class="action-grid">
+            <button type="button" id="flip-board-btn" class="btn btn-secondary btn-sm">⇅ Flip Board</button>
+            <button type="button" id="offer-draw-btn" class="btn btn-secondary btn-sm">½ Offer Draw</button>
+            <button type="button" id="resign-btn" class="btn btn-danger btn-sm">⚑ Resign</button>
+            <button type="button" id="rematch-btn" class="btn btn-primary btn-sm hidden">↻ Rematch</button>
+          </div>
+        </div>
+      </aside>
+    </section>
+  </main>
+
+  <!-- Pawn Promotion Modal -->
+  <div id="promo-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-label="Choose promotion piece">
+    <div class="modal-card">
+      <h3 style="margin:0 0 0.75rem;">Promote Pawn</h3>
+      <div class="promo-grid" id="promo-grid"></div>
+    </div>
+  </div>
+
+  <!-- Toast Container -->
+  <div id="toast-container" class="toast-container" aria-live="polite"></div>
+
+  <script src="{{ url_for('static', filename='js/chess.js') }}"></script>
+</body>
+</html>
