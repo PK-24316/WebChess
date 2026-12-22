@@ -53,6 +53,17 @@
           <span class="pill">🔗 6-Char Invite Codes</span>
           <span class="pill">🤖 3 Bot Levels</span>
           <span class="pill">⏱ Live Chess Clocks</span>
+          <span class="pill">📊 Eval Bar &amp; Openings</span>
+          <span class="pill">💬 Live Room Chat</span>
+        </div>
+
+        <div class="scoreboard-card" aria-label="Session Scoreboard">
+          <span class="eyebrow" style="margin:0 0 0.45rem;">Your Session Scoreboard</span>
+          <div class="scoreboard-grid">
+            <div class="score-cell"><strong id="stat-wins">0</strong><span>Wins</span></div>
+            <div class="score-cell"><strong id="stat-draws">0</strong><span>Draws</span></div>
+            <div class="score-cell"><strong id="stat-losses">0</strong><span>Losses</span></div>
+          </div>
         </div>
       </div>
 
@@ -187,9 +198,29 @@
           <div class="clock-box" id="top-clock">--:--</div>
         </div>
 
-        <!-- 8x8 Chessboard -->
-        <div class="board-shell">
-          <div id="chessboard" class="chessboard" role="grid" aria-label="Chessboard"></div>
+        <!-- 8x8 Chessboard + Live Eval Bar -->
+        <div class="board-with-eval">
+          <div class="eval-bar" title="Live Engine Evaluation (White vs Black)">
+            <div id="eval-bar-fill" class="eval-bar-fill" style="height: 50%;"></div>
+            <span id="eval-label" class="eval-label">0.0</span>
+          </div>
+          <div class="board-shell" id="board-shell" data-board-theme="plum">
+            <div id="chessboard" class="chessboard" role="grid" aria-label="Chessboard"></div>
+          </div>
+        </div>
+
+        <!-- Board Theme & Hint Row -->
+        <div class="board-footer-bar">
+          <div class="board-theme-row" role="group" aria-label="Board theme">
+            <button type="button" class="board-theme-btn active" data-board-theme-choice="plum">Plum</button>
+            <button type="button" class="board-theme-btn" data-board-theme-choice="wood">Wood</button>
+            <button type="button" class="board-theme-btn" data-board-theme-choice="green">Tournament</button>
+            <button type="button" class="board-theme-btn" data-board-theme-choice="midnight">Midnight</button>
+          </div>
+          <label class="autoflip-toggle" title="Automatically flip board on multiplayer turns">
+            <input type="checkbox" id="autoflip-checkbox" checked />
+            <span>Auto-Flip</span>
+          </label>
         </div>
 
         <!-- Bottom Player Bar -->
@@ -219,8 +250,11 @@
           <p id="room-role-hint" class="muted" style="margin:0.5rem 0 0; font-size:0.82rem;"></p>
         </div>
 
-        <!-- Status Banner -->
-        <div class="status-banner" id="game-status-banner">White to move</div>
+        <!-- Status Banner + Opening Name -->
+        <div class="status-stack">
+          <div class="status-banner" id="game-status-banner">White to move</div>
+          <div class="opening-pill" id="opening-name">📖 Starting Position</div>
+        </div>
 
         <!-- Incoming Draw Offer -->
         <div id="draw-offer-banner" class="panel-card draw-offer-card hidden">
@@ -231,23 +265,54 @@
           </div>
         </div>
 
-        <!-- Move History -->
+        <!-- Move History + Replay + PGN/FEN -->
         <div class="panel-card moves-card">
           <div class="moves-head">
             <strong>Move History</strong>
             <span class="muted" id="move-count-label" style="font-family:var(--font-mono); font-size:0.78rem;">0 moves</span>
           </div>
+          <div class="replay-bar" aria-label="Move replay controls">
+            <button type="button" id="replay-start-btn" class="replay-btn" title="Start position">⏮</button>
+            <button type="button" id="replay-prev-btn" class="replay-btn" title="Previous move (←)">◀</button>
+            <button type="button" id="replay-next-btn" class="replay-btn" title="Next move (→)">▶</button>
+            <button type="button" id="replay-live-btn" class="replay-btn" title="Live position">⏭</button>
+          </div>
           <div id="moves-list" class="moves-list"></div>
+          <div class="export-row">
+            <button type="button" id="copy-pgn-btn" class="btn btn-secondary btn-xs">Copy PGN</button>
+            <button type="button" id="copy-fen-btn" class="btn btn-secondary btn-xs">Copy FEN</button>
+          </div>
         </div>
 
         <!-- Game Controls -->
         <div class="panel-card controls-card">
           <div class="action-grid">
-            <button type="button" id="flip-board-btn" class="btn btn-secondary btn-sm">⇅ Flip Board</button>
-            <button type="button" id="offer-draw-btn" class="btn btn-secondary btn-sm">½ Offer Draw</button>
+            <button type="button" id="hint-btn" class="btn btn-secondary btn-sm">💡 Hint</button>
+            <button type="button" id="undo-btn" class="btn btn-secondary btn-sm">↶ Undo</button>
+            <button type="button" id="flip-board-btn" class="btn btn-secondary btn-sm">⇅ Flip</button>
+            <button type="button" id="offer-draw-btn" class="btn btn-secondary btn-sm">½ Draw</button>
             <button type="button" id="resign-btn" class="btn btn-danger btn-sm">⚑ Resign</button>
             <button type="button" id="rematch-btn" class="btn btn-primary btn-sm hidden">↻ Rematch</button>
           </div>
+        </div>
+
+        <!-- Live Room Chat & Quick Emotes -->
+        <div class="panel-card chat-card" id="chat-card">
+          <div class="moves-head" style="margin-bottom:0.5rem;">
+            <strong>Room Chat</strong>
+            <span class="muted" style="font-size:0.74rem;">Right-click squares to mark</span>
+          </div>
+          <div id="chat-messages" class="chat-messages"></div>
+          <div class="emote-row">
+            <button type="button" class="emote-btn" data-emote="Good game! 🤝">GG 🤝</button>
+            <button type="button" class="emote-btn" data-emote="Nice move! 🔥">Nice 🔥</button>
+            <button type="button" class="emote-btn" data-emote="Well played 👏">👏</button>
+            <button type="button" class="emote-btn" data-emote="Rematch? ♟">Rematch?</button>
+          </div>
+          <form id="chat-form" class="chat-form" autocomplete="off">
+            <input type="text" id="chat-input" placeholder="Send a message..." maxlength="180" />
+            <button type="submit" class="btn btn-primary btn-xs">Send</button>
+          </form>
         </div>
       </aside>
     </section>

@@ -136,6 +136,9 @@ def new_game_state() -> dict[str, Any]:
         "winner": None,
         "in_check": False,
         "last_move": None,
+        "opening": "Starting Position",
+        "fen": "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1",
+        "history_boards": [copy.deepcopy(board)],
     }
 
 
@@ -523,7 +526,119 @@ def apply_move(
             "is_en_passant": bool(is_ep),
         }
     )
+    ns["fen"] = state_to_fen(ns)
+    ns["opening"] = detect_opening(ns["moves"])
+    ns.setdefault("history_boards", []).append(copy.deepcopy(ns["board"]))
     return ns
+
+
+# ---------------------------------------------------------------------------
+# FEN, PGN & Opening Name Detector
+# ---------------------------------------------------------------------------
+
+OPENING_BOOK: list[tuple[tuple[str, ...], str]] = [
+    (("e4", "e5", "Nf3", "Nc6", "Bb5"), "Ruy Lopez"),
+    (("e4", "e5", "Nf3", "Nc6", "Bc4", "Bc5"), "Italian Game (Giuoco Piano)"),
+    (("e4", "e5", "Nf3", "Nc6", "Bc4", "Nf6"), "Two Knights Defense"),
+    (("e4", "e5", "Nf3", "Nc6", "Bc4"), "Italian Game"),
+    (("e4", "e5", "Nf3", "Nc6", "d4"), "Scotch Game"),
+    (("e4", "e5", "Nf3", "Nf6"), "Petrov's Defense"),
+    (("e4", "e5", "f4"), "King's Gambit"),
+    (("e4", "e5", "Qh5"), "Wayward Queen Attack"),
+    (("e4", "e5", "Nc3"), "Vienna Game"),
+    (("e4", "e5"), "King's Pawn Game"),
+    (("e4", "c5", "Nf3", "d6", "d4"), "Sicilian Defense (Open)"),
+    (("e4", "c5", "Nf3", "Nc6"), "Sicilian Defense"),
+    (("e4", "c5"), "Sicilian Defense"),
+    (("e4", "e6"), "French Defense"),
+    (("e4", "c6"), "Caro-Kann Defense"),
+    (("e4", "d5"), "Scandinavian Defense"),
+    (("e4", "d6"), "Pirc Defense"),
+    (("d4", "d5", "c4", "e6"), "Queen's Gambit Declined"),
+    (("d4", "d5", "c4", "dxc4"), "Queen's Gambit Accepted"),
+    (("d4", "d5", "c4", "c6"), "Slav Defense"),
+    (("d4", "d5", "c4"), "Queen's Gambit"),
+    (("d4", "d5", "Bf4"), "London System"),
+    (("d4", "Nf6", "c4", "g6"), "King's Indian Defense"),
+    (("d4", "Nf6", "Bf4"), "London System"),
+    (("d4", "Nf6", "c4", "e6"), "Indian Defense"),
+    (("d4", "d5"), "Queen's Pawn Game"),
+    (("c4",), "English Opening"),
+    (("Nf3",), "Réti Opening"),
+    (("e4",), "King's Pawn Opening"),
+    (("d4",), "Queen's Pawn Opening"),
+]
+
+
+def detect_opening(moves: list[dict[str, Any]]) -> str:
+    if not moves:
+        return "Starting Position"
+    sans = tuple(m.get("san", "").rstrip("+#") for m in moves[:8])
+    for seq, name in OPENING_BOOK:
+        if len(sans) >= len(seq) and sans[: len(seq)] == seq:
+            return name
+    return "Custom Position"
+
+
+def state_to_fen(state: dict[str, Any]) -> str:
+    rows = []
+    for r in range(8):
+        empty = 0
+        row_str = ""
+        for c in range(8):
+            p = state["board"][r][c]
+            if not p:
+                empty += 1
+            else:
+                if empty:
+                    row_str += str(empty)
+                    empty = 0
+                ch = p[1].upper() if p[0] == "w" else p[1].lower()
+                row_str += ch
+        if empty:
+            row_str += str(empty)
+        rows.append(row_str)
+
+    castling = state.get("castling", {})
+    c_str = ""
+    if castling.get("wK"): c_str += "K"
+    if castling.get("wQ"): c_str += "Q"
+    if castling.get("bK"): c_str += "k"
+    if castling.get("bQ"): c_str += "q"
+    if not c_str:
+        c_str = "-"
+
+    ep = state.get("en_passant")
+    ep_str = rc_to_sq(ep[0], ep[1]) if ep else "-"
+    return f"{'/'.join(rows)} {state['turn']} {c_str} {ep_str} {state.get('halfmove', 0)} {state.get('fullmove', 1)}"
+
+
+def state_to_pgn(state: dict[str, Any], white_name: str = "White", black_name: str = "Black") -> str:
+    result = "*"
+    if state.get("winner") == "w":
+        result = "1-0"
+    elif state.get("winner") == "b":
+        result = "0-1"
+    elif state.get("winner") == "draw":
+        result = "1/2-1/2"
+
+    header = [
+        '[Event "PK-24/06 Web Chess"]',
+        f'[White "{white_name}"]',
+        f'[Black "{black_name}"]',
+        f'[Opening "{state.get("opening", "Custom Position")}"]',
+        f'[Result "{result}"]',
+        "",
+    ]
+    moves = state.get("moves", [])
+    tokens = []
+    for i in range(0, len(moves), 2):
+        num = i // 2 + 1
+        w_san = moves[i]["san"]
+        b_san = moves[i + 1]["san"] if i + 1 < len(moves) else ""
+        tokens.append(f"{num}. {w_san}" + (f" {b_san}" if b_san else ""))
+    tokens.append(result)
+    return "\n".join(header) + " ".join(tokens)
 
 
 # ---------------------------------------------------------------------------

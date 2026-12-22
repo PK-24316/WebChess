@@ -12,8 +12,13 @@
     role: "w",
     room: null,
     flipped: false,
+    autoFlip: localStorage.getItem("chess-autoflip") !== "off",
     selectedSq: null,
     pendingPromo: null,
+    hintSquares: [],
+    markedSquares: new Set(),
+    replayIndex: null, // null = live position
+    recordedFinishKey: "",
     pollTimer: null,
     clockTimer: null,
     lastSyncTs: 0,
@@ -26,7 +31,11 @@
   const lobbyView = document.getElementById("lobby-view");
   const gameView = document.getElementById("game-view");
   const lobbyBtn = document.getElementById("lobby-btn");
+  const boardShell = document.getElementById("board-shell");
   const boardEl = document.getElementById("chessboard");
+  const evalBarFill = document.getElementById("eval-bar-fill");
+  const evalLabel = document.getElementById("eval-label");
+  const autoflipCheckbox = document.getElementById("autoflip-checkbox");
   const topPlayerBar = document.getElementById("top-player-bar");
   const bottomPlayerBar = document.getElementById("bottom-player-bar");
   const topColorDot = document.getElementById("top-color-dot");
@@ -42,15 +51,27 @@
   const roomRoleHint = document.getElementById("room-role-hint");
   const copyInviteBtn = document.getElementById("copy-invite-btn");
   const statusBanner = document.getElementById("game-status-banner");
+  const openingNameEl = document.getElementById("opening-name");
   const drawOfferBanner = document.getElementById("draw-offer-banner");
   const acceptDrawBtn = document.getElementById("accept-draw-btn");
   const declineDrawBtn = document.getElementById("decline-draw-btn");
   const movesList = document.getElementById("moves-list");
   const moveCountLabel = document.getElementById("move-count-label");
+  const hintBtn = document.getElementById("hint-btn");
+  const undoBtn = document.getElementById("undo-btn");
   const flipBoardBtn = document.getElementById("flip-board-btn");
   const offerDrawBtn = document.getElementById("offer-draw-btn");
   const resignBtn = document.getElementById("resign-btn");
   const rematchBtn = document.getElementById("rematch-btn");
+  const copyPgnBtn = document.getElementById("copy-pgn-btn");
+  const copyFenBtn = document.getElementById("copy-fen-btn");
+  const replayStartBtn = document.getElementById("replay-start-btn");
+  const replayPrevBtn = document.getElementById("replay-prev-btn");
+  const replayNextBtn = document.getElementById("replay-next-btn");
+  const replayLiveBtn = document.getElementById("replay-live-btn");
+  const chatMessagesEl = document.getElementById("chat-messages");
+  const chatForm = document.getElementById("chat-form");
+  const chatInput = document.getElementById("chat-input");
   const promoModal = document.getElementById("promo-modal");
   const promoGrid = document.getElementById("promo-grid");
   const toastContainer = document.getElementById("toast-container");
@@ -58,16 +79,84 @@
   const themeIcon = document.getElementById("theme-icon");
   const soundToggle = document.getElementById("sound-toggle");
   const soundIcon = document.getElementById("sound-icon");
+  const statWinsEl = document.getElementById("stat-wins");
+  const statDrawsEl = document.getElementById("stat-draws");
+  const statLossesEl = document.getElementById("stat-losses");
 
   // -------------------------------------------------------------------------
-  // Utilities & Sound
+  // Utilities, Stats & Sound
   // -------------------------------------------------------------------------
+  function escapeHtml(str) {
+    return String(str ?? "")
+      .replace(/&/g, "&amp;")
+      .replace(/</g, "&lt;")
+      .replace(/>/g, "&gt;")
+      .replace(/"/g, "&quot;");
+  }
+
   function showToast(msg) {
     const el = document.createElement("div");
     el.className = "toast";
     el.textContent = msg;
     toastContainer.appendChild(el);
     setTimeout(() => el.remove(), 3200);
+  }
+
+  async function copyText(text, successMsg) {
+    try {
+      await navigator.clipboard.writeText(text);
+    } catch {
+      const tmp = document.createElement("textarea");
+      tmp.value = text;
+      document.body.appendChild(tmp);
+      tmp.select();
+      document.execCommand("copy");
+      tmp.remove();
+    }
+    showToast(successMsg);
+  }
+
+  function loadStats() {
+    try {
+      const raw = JSON.parse(localStorage.getItem("pk-chess-stats") || "{}");
+      return {
+        wins: Number(raw.wins || 0),
+        draws: Number(raw.draws || 0),
+        losses: Number(raw.losses || 0),
+      };
+    } catch {
+      return { wins: 0, draws: 0, losses: 0 };
+    }
+  }
+
+  function renderStats() {
+    const s = loadStats();
+    if (statWinsEl) statWinsEl.textContent = String(s.wins);
+    if (statDrawsEl) statDrawsEl.textContent = String(s.draws);
+    if (statLossesEl) statLossesEl.textContent = String(s.losses);
+  }
+
+  function recordMatchResultIfFinished(room) {
+    const st = room.state;
+    if (st.status === "active") {
+      app.recordedFinishKey = "";
+      return;
+    }
+    const key = `${room.code}:${room.move_count}:${st.status}:${st.winner}`;
+    if (app.recordedFinishKey === key) return;
+    app.recordedFinishKey = key;
+
+    const stats = loadStats();
+    if (st.winner === "draw") {
+      stats.draws += 1;
+    } else if (room.role === "w" || room.role === "b") {
+      if (st.winner === room.role) stats.wins += 1;
+      else stats.losses += 1;
+    } else if (room.role === "both") {
+      stats.wins += 1;
+    }
+    localStorage.setItem("pk-chess-stats", JSON.stringify(stats));
+    renderStats();
   }
 
   function playTone(freq, duration = 0.08, type = "sine", gainVal = 0.09) {
@@ -118,8 +207,22 @@
     return { time_control_sec: sec || 0, increment_sec: inc || 0 };
   }
 
+  function applyAutoFlipForRoom(room) {
+    if (!app.autoFlip || !room) return;
+    if (room.mode === "local") {
+      // Auto-flip every turn on same-device multiplayer so active player is at bottom
+      app.flipped = room.state.turn === "b";
+    } else if (room.mode === "online") {
+      // Automatically orient online player to their own color (Black sees Black at bottom)
+      if (room.role === "b") app.flipped = true;
+      else if (room.role === "w") app.flipped = false;
+    } else if (room.mode === "bot") {
+      app.flipped = room.role === "b";
+    }
+  }
+
   // -------------------------------------------------------------------------
-  // Theme, Accents & Sound
+  // Theme, Board Theme, Accents, Auto-Flip & Sound
   // -------------------------------------------------------------------------
   function initThemeAndAudio() {
     const savedTheme = localStorage.getItem("chess-theme") || "light";
@@ -144,6 +247,28 @@
       });
     });
 
+    const savedBoardTheme = localStorage.getItem("chess-board-theme") || "plum";
+    applyBoardTheme(savedBoardTheme);
+    document.querySelectorAll(".board-theme-btn").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const t = btn.dataset.boardThemeChoice || "plum";
+        applyBoardTheme(t);
+        localStorage.setItem("chess-board-theme", t);
+      });
+    });
+
+    if (autoflipCheckbox) {
+      autoflipCheckbox.checked = app.autoFlip;
+      autoflipCheckbox.addEventListener("change", () => {
+        app.autoFlip = autoflipCheckbox.checked;
+        localStorage.setItem("chess-autoflip", app.autoFlip ? "on" : "off");
+        if (app.autoFlip && app.room) {
+          applyAutoFlipForRoom(app.room);
+          renderAll();
+        }
+      });
+    }
+
     if (soundIcon) soundIcon.textContent = app.soundEnabled ? "🔊" : "🔇";
     soundToggle?.addEventListener("click", () => {
       app.soundEnabled = !app.soundEnabled;
@@ -156,6 +281,13 @@
     document.documentElement.setAttribute("data-accent", accent);
     document.querySelectorAll(".accent-swatch").forEach((b) => {
       b.classList.toggle("active", b.dataset.accentChoice === accent);
+    });
+  }
+
+  function applyBoardTheme(theme) {
+    if (boardShell) boardShell.setAttribute("data-board-theme", theme);
+    document.querySelectorAll(".board-theme-btn").forEach((b) => {
+      b.classList.toggle("active", b.dataset.boardThemeChoice === theme);
     });
   }
 
@@ -209,9 +341,13 @@
     app.role = role;
     app.room = room;
     app.selectedSq = null;
-    app.flipped = role === "b";
+    app.hintSquares = [];
+    app.markedSquares.clear();
+    app.replayIndex = null;
+    app.recordedFinishKey = "";
     app.lastSyncTs = Date.now();
     app.lastMoveCount = room.move_count;
+    applyAutoFlipForRoom(room);
 
     if (token) {
       localStorage.setItem(`chess-token-${code}`, token);
@@ -234,12 +370,14 @@
     app.code = null;
     app.room = null;
     app.selectedSq = null;
+    app.replayIndex = null;
     const url = new URL(window.location.href);
     url.searchParams.delete("room");
     window.history.replaceState({}, "", url.toString());
     gameView.classList.add("hidden");
     lobbyView.classList.remove("hidden");
     lobbyBtn.classList.add("hidden");
+    renderStats();
   }
 
   document.getElementById("create-online-form")?.addEventListener("submit", (e) => {
@@ -319,11 +457,15 @@
 
       if (data.room.move_count !== prevCount) {
         app.selectedSq = null;
+        app.hintSquares = [];
+        app.replayIndex = null;
+        applyAutoFlipForRoom(data.room);
         playMoveSound(data.room);
       }
       if (!prevJoined && data.room.white_joined && data.room.black_joined) {
         showToast("Opponent joined! Game on ♟");
       }
+      recordMatchResultIfFinished(data.room);
       renderAll();
     } catch {}
   }
@@ -333,25 +475,63 @@
   // -------------------------------------------------------------------------
   function renderAll() {
     if (!app.room) return;
+    renderEvalBar();
     renderBoard();
     renderPlayerBars();
     renderClocks();
     renderSidebar();
+    renderChat();
+  }
+
+  function renderEvalBar() {
+    if (!evalBarFill || !evalLabel || !app.room) return;
+    const cp = Number(app.room.eval_cp || 0);
+    let whitePct = 50;
+    let label = "0.0";
+    if (Math.abs(cp) >= 90000) {
+      whitePct = cp > 0 ? 98 : 2;
+      label = cp > 0 ? "+M" : "-M";
+    } else {
+      const pawns = cp / 100;
+      const clamped = Math.max(-8, Math.min(8, pawns));
+      whitePct = Math.round(50 + (clamped / 8) * 45);
+      label = `${pawns > 0 ? "+" : ""}${pawns.toFixed(1)}`;
+    }
+    evalBarFill.style.height = `${whitePct}%`;
+    evalLabel.textContent = label;
+  }
+
+  function activeBoardMatrix() {
+    const state = app.room.state;
+    const history = state.history_boards || [];
+    if (app.replayIndex !== null && history[app.replayIndex]) {
+      return history[app.replayIndex];
+    }
+    return state.board;
+  }
+
+  function isViewingLive() {
+    return app.replayIndex === null;
   }
 
   function renderBoard() {
     const room = app.room;
     const state = room.state;
-    const legalTargets = app.selectedSq ? room.legal_moves[app.selectedSq] || [] : [];
-    const lastMove = state.last_move;
+    const board = activeBoardMatrix();
+    const live = isViewingLive();
+    const legalTargets = live && app.selectedSq ? room.legal_moves[app.selectedSq] || [] : [];
+    const lastMove = live
+      ? state.last_move
+      : app.replayIndex > 0
+        ? state.moves[app.replayIndex - 1]
+        : null;
 
-    // Find king square if in check
     let checkSq = null;
-    if (state.in_check) {
+    if (live && state.in_check) {
       const kingCode = `${state.turn}K`;
       for (let r = 0; r < 8; r++) {
         for (let c = 0; c < 8; c++) {
-          if (state.board[r][c] === kingCode) {
+          if (board[r][c] === kingCode) {
             checkSq = `${FILES[c]}${8 - r}`;
           }
         }
@@ -365,7 +545,7 @@
     rows.forEach((r, rIdx) => {
       cols.forEach((c, cIdx) => {
         const sqName = `${FILES[c]}${8 - r}`;
-        const piece = state.board[r][c];
+        const piece = board[r][c];
         const isLight = (r + c) % 2 === 0;
         const sq = document.createElement("div");
         sq.className = `square ${isLight ? "light" : "dark"}`;
@@ -374,11 +554,17 @@
         if (lastMove && (lastMove.from === sqName || lastMove.to === sqName)) {
           sq.classList.add("last-move");
         }
-        if (app.selectedSq === sqName) {
+        if (live && app.selectedSq === sqName) {
           sq.classList.add("selected");
         }
         if (checkSq === sqName) {
           sq.classList.add("in-check");
+        }
+        if (live && app.hintSquares.includes(sqName)) {
+          sq.classList.add("hint-sq");
+        }
+        if (app.markedSquares.has(sqName)) {
+          sq.classList.add("marked-sq");
         }
         if (legalTargets.includes(sqName)) {
           sq.classList.add(piece ? "legal-capture" : "legal-dot");
@@ -403,7 +589,7 @@
           pEl.textContent = PIECE_GLYPHS[piece] || "";
           sq.appendChild(pEl);
 
-          if (room.can_move && room.legal_moves[sqName]?.length) {
+          if (live && room.can_move && room.legal_moves[sqName]?.length) {
             sq.draggable = true;
             sq.addEventListener("dragstart", (e) => {
               app.selectedSq = sqName;
@@ -419,6 +605,13 @@
           if (fromSq && fromSq !== sqName) {
             attemptMove(fromSq, sqName);
           }
+        });
+
+        sq.addEventListener("contextmenu", (e) => {
+          e.preventDefault();
+          if (app.markedSquares.has(sqName)) app.markedSquares.delete(sqName);
+          else app.markedSquares.add(sqName);
+          renderBoard();
         });
 
         sq.addEventListener("click", () => handleSquareClick(sqName));
@@ -479,20 +672,20 @@
     const room = app.room;
     const state = room.state;
 
-    // Room invite box
     roomShareCard.classList.toggle("hidden", room.mode !== "online");
     displayRoomCode.textContent = room.code;
     const roleMap = {
       w: "You are playing as White",
       b: "You are playing as Black",
       spectator: "Spectator Mode",
-      both: "Pass & Play (Same Device)",
+      both: "Pass & Play (Auto-Flip Ready)",
     };
     roomRoleHint.textContent = roleMap[room.role] || "";
 
-    // Status Banner
     let banner = "";
-    if (room.mode === "online" && !(room.white_joined && room.black_joined)) {
+    if (!isViewingLive()) {
+      banner = `Reviewing move ${app.replayIndex} of ${room.move_count} (click ⏭ for live)`;
+    } else if (room.mode === "online" && !(room.white_joined && room.black_joined)) {
       banner = "Waiting for opponent to join — share the room link!";
     } else if (state.status === "active") {
       const turnLabel = state.turn === "w" ? "White" : "Black";
@@ -513,8 +706,8 @@
       banner = `${state.winner === "w" ? "White" : "Black"} wins on Time ⏱`;
     }
     statusBanner.textContent = banner;
+    if (openingNameEl) openingNameEl.textContent = `📖 ${room.opening || "Starting Position"}`;
 
-    // Draw offer banner
     const incomingDraw =
       room.mode === "online" &&
       state.status === "active" &&
@@ -523,32 +716,74 @@
       room.role !== "spectator";
     drawOfferBanner.classList.toggle("hidden", !incomingDraw);
 
-    // Controls visibility
     const isFinished = state.status !== "active";
     rematchBtn.classList.toggle("hidden", !isFinished || room.role === "spectator");
     resignBtn.classList.toggle("hidden", isFinished || room.role === "spectator");
     offerDrawBtn.classList.toggle("hidden", isFinished || room.role === "spectator" || room.mode === "bot");
+    undoBtn.classList.toggle("hidden", room.mode === "online" || room.move_count === 0);
+    hintBtn.classList.toggle("hidden", isFinished || !room.can_move);
 
-    // Move History
+    // Move History with clickable plies
     const moves = state.moves || [];
     moveCountLabel.textContent = `${moves.length} move${moves.length === 1 ? "" : "s"}`;
+    const activePly = app.replayIndex === null ? moves.length : app.replayIndex;
     let html = "";
     for (let i = 0; i < moves.length; i += 2) {
       const num = Math.floor(i / 2) + 1;
+      const wPly = i + 1;
+      const bPly = i + 2;
       const wSan = moves[i]?.san || "";
       const bSan = moves[i + 1]?.san || "";
-      html += `<div class="move-row"><span class="muted">${num}.</span><span>${wSan}</span><span>${bSan}</span></div>`;
+      html += `
+        <div class="move-row">
+          <span class="muted">${num}.</span>
+          <span class="move-ply ${activePly === wPly ? "active-ply" : ""}" data-ply="${wPly}">${escapeHtml(wSan)}</span>
+          ${bSan ? `<span class="move-ply ${activePly === bPly ? "active-ply" : ""}" data-ply="${bPly}">${escapeHtml(bSan)}</span>` : "<span></span>"}
+        </div>
+      `;
     }
     movesList.innerHTML = html || `<div class="muted" style="padding:0.5rem 0;">No moves played yet.</div>`;
-    movesList.scrollTop = movesList.scrollHeight;
+    if (isViewingLive()) movesList.scrollTop = movesList.scrollHeight;
+  }
+
+  function renderChat() {
+    if (!chatMessagesEl || !app.room) return;
+    const msgs = app.room.chat || [];
+    if (!msgs.length) {
+      chatMessagesEl.innerHTML = `<div class="muted" style="font-size:0.78rem;">Say hello or tap a quick emote below.</div>`;
+      return;
+    }
+    chatMessagesEl.innerHTML = msgs
+      .map(
+        (m) => `
+      <div class="chat-msg">
+        <span class="chat-msg-meta">${escapeHtml(m.sender)} (${escapeHtml(m.ts)}):</span>
+        <span>${escapeHtml(m.text)}</span>
+      </div>
+    `
+      )
+      .join("");
+    chatMessagesEl.scrollTop = chatMessagesEl.scrollHeight;
   }
 
   // -------------------------------------------------------------------------
   // Move Interaction & Pawn Promotion
   // -------------------------------------------------------------------------
   function handleSquareClick(sqName) {
+    if (app.markedSquares.size) {
+      app.markedSquares.clear();
+    }
+    if (!isViewingLive()) {
+      app.replayIndex = null;
+      renderAll();
+      return;
+    }
+
     const room = app.room;
-    if (!room || !room.can_move) return;
+    if (!room || !room.can_move) {
+      renderBoard();
+      return;
+    }
 
     if (app.selectedSq) {
       if (app.selectedSq === sqName) {
@@ -574,11 +809,10 @@
 
   function attemptMove(fromSq, toSq) {
     const room = app.room;
-    if (!room || !room.can_move) return;
+    if (!room || !room.can_move || !isViewingLive()) return;
     const targets = room.legal_moves[fromSq] || [];
     if (!targets.includes(toSq)) return;
 
-    // Check if pawn promotion
     const fc = FILES.indexOf(fromSq[0]);
     const fr = 8 - Number(fromSq[1]);
     const tr = 8 - Number(toSq[1]);
@@ -612,6 +846,8 @@
 
   async function sendMove(fromSq, toSq, promotion = "Q") {
     app.selectedSq = null;
+    app.hintSquares = [];
+    app.replayIndex = null;
     try {
       const res = await fetch(`/api/rooms/${encodeURIComponent(app.code)}/move`, {
         method: "POST",
@@ -626,7 +862,9 @@
       app.room = data.room;
       app.lastSyncTs = Date.now();
       app.lastMoveCount = data.room.move_count;
+      applyAutoFlipForRoom(data.room);
       playMoveSound(data.room);
+      recordMatchResultIfFinished(data.room);
       renderAll();
     } catch {
       showToast("Network error sending move.");
@@ -634,21 +872,119 @@
   }
 
   // -------------------------------------------------------------------------
-  // Sidebar Actions
+  // Replay, Export, Hint, Undo, Chat & Controls
   // -------------------------------------------------------------------------
-  copyInviteBtn?.addEventListener("click", async () => {
-    const inviteUrl = `${window.location.origin}/?room=${app.code}`;
-    try {
-      await navigator.clipboard.writeText(inviteUrl);
-    } catch {
-      const tmp = document.createElement("textarea");
-      tmp.value = inviteUrl;
-      document.body.appendChild(tmp);
-      tmp.select();
-      document.execCommand("copy");
-      tmp.remove();
+  function setReplay(idx) {
+    if (!app.room) return;
+    const total = app.room.move_count;
+    if (idx >= total) {
+      app.replayIndex = null;
+    } else {
+      app.replayIndex = Math.max(0, idx);
     }
-    showToast(`Copied invite link for room ${app.code}!`);
+    app.selectedSq = null;
+    renderAll();
+  }
+
+  movesList?.addEventListener("click", (e) => {
+    const plyEl = e.target.closest(".move-ply");
+    if (plyEl) setReplay(Number(plyEl.dataset.ply));
+  });
+
+  replayStartBtn?.addEventListener("click", () => setReplay(0));
+  replayLiveBtn?.addEventListener("click", () => setReplay(app.room?.move_count || 0));
+  replayPrevBtn?.addEventListener("click", () => {
+    const cur = app.replayIndex === null ? (app.room?.move_count || 0) : app.replayIndex;
+    setReplay(cur - 1);
+  });
+  replayNextBtn?.addEventListener("click", () => {
+    const cur = app.replayIndex === null ? (app.room?.move_count || 0) : app.replayIndex;
+    setReplay(cur + 1);
+  });
+
+  document.addEventListener("keydown", (e) => {
+    if (!app.room || document.activeElement?.tagName === "INPUT") return;
+    if (e.key === "ArrowLeft") {
+      e.preventDefault();
+      replayPrevBtn?.click();
+    } else if (e.key === "ArrowRight") {
+      e.preventDefault();
+      replayNextBtn?.click();
+    }
+  });
+
+  copyPgnBtn?.addEventListener("click", () => {
+    if (app.room?.pgn) copyText(app.room.pgn, "Copied PGN to clipboard!");
+  });
+  copyFenBtn?.addEventListener("click", () => {
+    if (app.room?.fen) copyText(app.room.fen, "Copied FEN to clipboard!");
+  });
+
+  hintBtn?.addEventListener("click", async () => {
+    if (!app.code) return;
+    hintBtn.disabled = true;
+    try {
+      const res = await fetch(`/api/rooms/${encodeURIComponent(app.code)}/hint`, { method: "POST" });
+      const data = await res.json();
+      if (res.ok && data.hint) {
+        app.replayIndex = null;
+        app.hintSquares = [data.hint.from, data.hint.to];
+        showToast(`Hint: ${data.hint.from} → ${data.hint.to}`);
+        renderBoard();
+      }
+    } finally {
+      hintBtn.disabled = false;
+    }
+  });
+
+  undoBtn?.addEventListener("click", async () => {
+    if (!app.code) return;
+    const res = await fetch(`/api/rooms/${encodeURIComponent(app.code)}/undo`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ token: app.token }),
+    });
+    const data = await res.json();
+    if (res.ok) {
+      app.room = data.room;
+      app.replayIndex = null;
+      app.hintSquares = [];
+      app.lastMoveCount = data.room.move_count;
+      applyAutoFlipForRoom(data.room);
+      showToast("Move undone.");
+      renderAll();
+    }
+  });
+
+  async function sendChat(text) {
+    if (!app.code || !text.trim()) return;
+    const res = await fetch(`/api/rooms/${encodeURIComponent(app.code)}/chat`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ token: app.token, text: text.trim() }),
+    });
+    const data = await res.json();
+    if (res.ok) {
+      app.room = data.room;
+      renderChat();
+    }
+  }
+
+  chatForm?.addEventListener("submit", (e) => {
+    e.preventDefault();
+    const val = chatInput.value;
+    if (!val.trim()) return;
+    chatInput.value = "";
+    sendChat(val);
+  });
+
+  document.querySelectorAll(".emote-btn").forEach((btn) => {
+    btn.addEventListener("click", () => sendChat(btn.dataset.emote || ""));
+  });
+
+  copyInviteBtn?.addEventListener("click", () => {
+    const inviteUrl = `${window.location.origin}/?room=${app.code}`;
+    copyText(inviteUrl, `Copied invite link for room ${app.code}!`);
   });
 
   flipBoardBtn?.addEventListener("click", () => {
@@ -666,6 +1002,7 @@
     const data = await res.json();
     if (res.ok) {
       app.room = data.room;
+      recordMatchResultIfFinished(data.room);
       renderAll();
     }
   });
@@ -680,6 +1017,7 @@
     if (res.ok) {
       app.room = data.room;
       showToast(app.room.mode === "local" ? "Draw agreed." : "Draw offer sent.");
+      recordMatchResultIfFinished(data.room);
       renderAll();
     }
   });
@@ -693,6 +1031,7 @@
     const data = await res.json();
     if (res.ok) {
       app.room = data.room;
+      recordMatchResultIfFinished(data.room);
       renderAll();
     }
   });
@@ -719,15 +1058,20 @@
     const data = await res.json();
     if (res.ok) {
       app.room = data.room;
+      app.replayIndex = null;
+      app.hintSquares = [];
+      app.recordedFinishKey = "";
       app.lastSyncTs = Date.now();
       app.lastMoveCount = data.room.move_count;
+      applyAutoFlipForRoom(data.room);
       showToast("Rematch started!");
       renderAll();
     }
   });
 
-  // Init + Auto-join from ?room=XXXXXX
+  // Init
   initThemeAndAudio();
+  renderStats();
   const params = new URLSearchParams(window.location.search);
   const urlRoom = params.get("room");
   if (urlRoom) {

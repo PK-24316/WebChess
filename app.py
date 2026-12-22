@@ -8,7 +8,16 @@ import time
 from dotenv import load_dotenv
 from flask import Flask, jsonify, render_template, request
 
-from chess_engine import apply_move, choose_bot_move, legal_moves_map, new_game_state, opp_color
+from chess_engine import (
+    apply_move,
+    choose_bot_move,
+    evaluate_board,
+    legal_moves_map,
+    new_game_state,
+    opp_color,
+    state_to_fen,
+    state_to_pgn,
+)
 from db import get_connection, init_db
 
 load_dotenv()
@@ -82,6 +91,13 @@ def _serialize_room(row, token: str = "") -> dict:
         elif row["mode"] == "bot":
             can_move = role == state["turn"]
 
+    eval_cp = evaluate_board(state)
+    chat_raw = row["chat_json"] if "chat_json" in row.keys() and row["chat_json"] else "[]"
+    try:
+        chat = json.loads(chat_raw)
+    except Exception:
+        chat = []
+
     return {
         "code": row["code"],
         "mode": row["mode"],
@@ -97,6 +113,11 @@ def _serialize_room(row, token: str = "") -> dict:
         "draw_offer_by": row["draw_offer_by"] or "",
         "role": role,
         "can_move": can_move,
+        "eval_cp": eval_cp,
+        "fen": state.get("fen") or state_to_fen(state),
+        "pgn": state_to_pgn(state, row["white_name"], row["black_name"]),
+        "opening": state.get("opening") or "Starting Position",
+        "chat": chat[-40:],
         "state": state,
         "legal_moves": legal_moves_map(state) if can_move else {},
         "move_count": len(state.get("moves", [])),
@@ -491,6 +512,102 @@ def api_rematch(code: str):
             WHERE code = ?
             """,
             (init_ms, init_ms, json.dumps(state), now, code),
+        )
+        conn.commit()
+        updated = conn.execute("SELECT * FROM rooms WHERE code = ?", (code,)).fetchone()
+
+    return _no_cache({"room": _serialize_room(updated, token)})
+
+
+@app.route("/api/rooms/<code>/hint", methods=["POST"])
+def api_hint(code: str):
+    code = code.strip().upper()
+    with get_connection() as conn:
+        row = conn.execute("SELECT * FROM rooms WHERE code = ?", (code,)).fetchone()
+        if not row:
+            return _no_cache({"error": "Room not found."}, 404)
+        state = json.loads(row["state_json"])
+        if state.get("status") != "active":
+            return _no_cache({"error": "Game is finished."}, 400)
+        bm = choose_bot_move(state, "medium")
+        if not bm:
+            return _no_cache({"error": "No legal moves."}, 400)
+    return _no_cache({"hint": {"from": bm["from"], "to": bm["to"]}})
+
+
+@app.route("/api/rooms/<code>/undo", methods=["POST"])
+def api_undo(code: str):
+    code = code.strip().upper()
+    data = request.get_json(silent=True) or {}
+    token = (data.get("token") or "").strip()
+
+    with get_connection() as conn:
+        row = conn.execute("SELECT * FROM rooms WHERE code = ?", (code,)).fetchone()
+        if not row:
+            return _no_cache({"error": "Room not found."}, 404)
+        if row["mode"] == "online":
+            return _no_cache({"error": "Undo is only available in Bot and Pass & Play modes."}, 400)
+
+        state = json.loads(row["state_json"])
+        moves = state.get("moves", [])
+        if not moves:
+            return _no_cache({"room": _serialize_room(row, token)})
+
+        # In Bot mode, pop 2 plies (bot reply + player's move) when possible
+        steps_back = 2 if (row["mode"] == "bot" and len(moves) >= 2) else 1
+        target_moves = moves[:-steps_back]
+
+        rebuilt = new_game_state()
+        for m in target_moves:
+            rebuilt = apply_move(rebuilt, m["from"], m["to"], m.get("promotion") or "Q")
+
+        conn.execute(
+            "UPDATE rooms SET state_json = ?, draw_offer_by = '', updated_at = ? WHERE code = ?",
+            (json.dumps(rebuilt), time.time(), code),
+        )
+        conn.commit()
+        updated = conn.execute("SELECT * FROM rooms WHERE code = ?", (code,)).fetchone()
+
+    return _no_cache({"room": _serialize_room(updated, token)})
+
+
+@app.route("/api/rooms/<code>/chat", methods=["POST"])
+def api_chat(code: str):
+    code = code.strip().upper()
+    data = request.get_json(silent=True) or {}
+    token = (data.get("token") or "").strip()
+    text = (data.get("text") or "").strip()[:180]
+    if not text:
+        return _no_cache({"error": "Message cannot be empty."}, 400)
+
+    with get_connection() as conn:
+        row = conn.execute("SELECT * FROM rooms WHERE code = ?", (code,)).fetchone()
+        if not row:
+            return _no_cache({"error": "Room not found."}, 404)
+
+        role = _role_for_token(row, token)
+        if role == "w":
+            sender = row["white_name"]
+        elif role == "b":
+            sender = row["black_name"]
+        elif role == "both":
+            sender = "Table"
+        else:
+            sender = "Spectator"
+
+        chat = json.loads(row["chat_json"] or "[]")
+        chat.append(
+            {
+                "sender": sender,
+                "role": role,
+                "text": text,
+                "ts": time.strftime("%H:%M"),
+            }
+        )
+        chat = chat[-50:]
+        conn.execute(
+            "UPDATE rooms SET chat_json = ?, updated_at = ? WHERE code = ?",
+            (json.dumps(chat), time.time(), code),
         )
         conn.commit()
         updated = conn.execute("SELECT * FROM rooms WHERE code = ?", (code,)).fetchone()

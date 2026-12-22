@@ -42,9 +42,13 @@ def init_db() -> None:
                 black_time_ms INTEGER NOT NULL DEFAULT 600000,
                 last_move_ts REAL NOT NULL DEFAULT 0,
                 draw_offer_by TEXT NOT NULL DEFAULT '',
+                chat_json TEXT NOT NULL DEFAULT '[]',
                 state_json TEXT NOT NULL,
                 updated_at REAL NOT NULL
             )
             """
         )
+        cols = [c["name"] for c in conn.execute("PRAGMA table_info(rooms)").fetchall()]
+        if "chat_json" not in cols:
+            conn.execute("ALTER TABLE rooms ADD COLUMN chat_json TEXT NOT NULL DEFAULT '[]'")
         conn.commit()
