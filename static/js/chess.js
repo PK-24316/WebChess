@@ -23,6 +23,7 @@
     recordedFinishKey: "",
     botTimer: null,
     botThinking: false,
+    flipTimer: null,
     pollTimer: null,
     clockTimer: null,
     lastSyncTs: 0,
@@ -437,10 +438,74 @@
     if (app.pollTimer) clearInterval(app.pollTimer);
     if (app.clockTimer) clearInterval(app.clockTimer);
     if (app.botTimer) clearTimeout(app.botTimer);
+    if (app.flipTimer) clearTimeout(app.flipTimer);
     app.pollTimer = null;
     app.clockTimer = null;
     app.botTimer = null;
+    app.flipTimer = null;
     app.botThinking = false;
+  }
+
+  function animatePieceSlide(fromSq, toSq, pieceCode) {
+    return new Promise((resolve) => {
+      const fromEl = boardEl?.querySelector(`[data-sq="${fromSq}"]`);
+      const toEl = boardEl?.querySelector(`[data-sq="${toSq}"]`);
+      if (!fromEl || !toEl || !pieceCode) {
+        resolve();
+        return;
+      }
+
+      const fromRect = fromEl.getBoundingClientRect();
+      const toRect = toEl.getBoundingClientRect();
+      const origPiece = fromEl.querySelector(".piece");
+      if (origPiece) origPiece.style.visibility = "hidden";
+
+      const ghost = document.createElement("div");
+      ghost.className = `floating-piece ${pieceCode[0] === "w" ? "white-piece" : "black-piece"}`;
+      ghost.textContent = PIECE_GLYPHS[pieceCode] || "";
+      ghost.style.left = `${fromRect.left}px`;
+      ghost.style.top = `${fromRect.top}px`;
+      ghost.style.width = `${fromRect.width}px`;
+      ghost.style.height = `${fromRect.height}px`;
+      ghost.style.color = pieceCode[0] === "w" ? "#ffffff" : "#17161c";
+      ghost.style.textShadow =
+        pieceCode[0] === "w"
+          ? "0 1px 2px rgba(0,0,0,0.85), 0 0 2px rgba(0,0,0,0.9)"
+          : "0 1px 1px rgba(255,255,255,0.35)";
+      document.body.appendChild(ghost);
+
+      // Trigger smooth slide on next frame
+      requestAnimationFrame(() => {
+        const dx = toRect.left - fromRect.left;
+        const dy = toRect.top - fromRect.top;
+        ghost.style.transform = `translate3d(${dx}px, ${dy}px, 0)`;
+      });
+
+      setTimeout(() => {
+        ghost.remove();
+        resolve();
+      }, 230);
+    });
+  }
+
+  function scheduleDelayedPassAndPlayFlip(room) {
+    if (!app.autoFlip || !room || room.mode !== "local" || room.state.status !== "active") return;
+    if (app.flipTimer) clearTimeout(app.flipTimer);
+    const desiredFlip = room.state.turn === "b";
+    if (app.flipped === desiredFlip) return;
+
+    app.flipTimer = setTimeout(() => {
+      app.flipTimer = null;
+      if (!app.room || app.room.mode !== "local") return;
+      boardShell?.classList.add("board-flipping");
+      setTimeout(() => {
+        app.flipped = desiredFlip;
+        renderAll();
+        requestAnimationFrame(() => {
+          boardShell?.classList.remove("board-flipping");
+        });
+      }, 150);
+    }, 460);
   }
 
   function isBotTurn(room) {
@@ -1021,17 +1086,24 @@
   }
 
   async function sendMove(fromSq, toSq, promotion = "Q", retried = false) {
+    const fc = FILES.indexOf(fromSq[0]);
+    const fr = 8 - Number(fromSq[1]);
+    const movingPiece = app.room?.state?.board?.[fr]?.[fc] || "";
+
     app.selectedSq = null;
     app.premove = null;
     app.premoveSelectedSq = null;
     app.hintSquares = [];
     app.replayIndex = null;
     try {
-      const res = await fetch(`/api/rooms/${encodeURIComponent(app.code)}/move`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ token: app.token, from: fromSq, to: toSq, promotion }),
-      });
+      const [res] = await Promise.all([
+        fetch(`/api/rooms/${encodeURIComponent(app.code)}/move`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ token: app.token, from: fromSq, to: toSq, promotion }),
+        }),
+        retried ? Promise.resolve() : animatePieceSlide(fromSq, toSq, movingPiece),
+      ]);
       if (res.status === 404 && !retried && app.room) {
         const restored = await restoreRoomOnServer();
         if (restored) {
@@ -1044,15 +1116,22 @@
       const data = await res.json();
       if (!res.ok) {
         showToast(data.error || "Invalid move.");
+        renderBoard();
         return;
       }
       app.room = data.room;
       app.lastSyncTs = Date.now();
       app.lastMoveCount = data.room.move_count;
-      applyAutoFlipForRoom(data.room);
       playMoveSound(data.room);
       recordMatchResultIfFinished(data.room);
-      renderAll();
+      if (data.room.mode === "local") {
+        // Render landed piece first, then smoothly flip for the next player
+        renderAll();
+        scheduleDelayedPassAndPlayFlip(data.room);
+      } else {
+        applyAutoFlipForRoom(data.room);
+        renderAll();
+      }
       maybeScheduleBotMove();
     } catch {
       showToast("Network error sending move.");

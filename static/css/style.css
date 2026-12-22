@@ -436,6 +436,24 @@ select:focus {
   overflow: hidden;
   border: 3px solid var(--border-strong);
   box-shadow: var(--shadow);
+  transition: transform 0.24s ease, opacity 0.24s ease;
+}
+
+.board-shell.board-flipping {
+  transform: scale(0.975);
+  opacity: 0.72;
+}
+
+.floating-piece {
+  position: fixed;
+  z-index: 999;
+  pointer-events: none;
+  display: grid;
+  place-items: center;
+  font-size: clamp(1.7rem, 4.8vw, 3.1rem);
+  line-height: 1;
+  transition: transform 0.22s cubic-bezier(0.22, 1, 0.36, 1);
+  will-change: transform;
 }
 
 .chessboard {
