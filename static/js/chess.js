@@ -15,6 +15,8 @@
     autoFlip: localStorage.getItem("chess-autoflip") !== "off",
     selectedSq: null,
     pendingPromo: null,
+    premove: null, // { from, to } queued while waiting for opponent/bot
+    premoveSelectedSq: null,
     hintSquares: [],
     markedSquares: new Set(),
     replayIndex: null, // null = live position
@@ -343,6 +345,8 @@
     app.role = role;
     app.room = room;
     app.selectedSq = null;
+    app.premove = null;
+    app.premoveSelectedSq = null;
     app.hintSquares = [];
     app.markedSquares.clear();
     app.replayIndex = null;
@@ -492,6 +496,7 @@
           playMoveSound(data.room);
           recordMatchResultIfFinished(data.room);
           renderAll();
+          tryExecutePremove();
         }
       } catch {
         app.botThinking = false;
@@ -523,6 +528,7 @@
 
       if (data.room.move_count !== prevCount) {
         app.selectedSq = null;
+        app.premoveSelectedSq = null;
         app.hintSquares = [];
         app.replayIndex = null;
         applyAutoFlipForRoom(data.room);
@@ -533,6 +539,7 @@
       }
       recordMatchResultIfFinished(data.room);
       renderAll();
+      tryExecutePremove();
     } catch {}
   }
 
@@ -620,8 +627,11 @@
         if (lastMove && (lastMove.from === sqName || lastMove.to === sqName)) {
           sq.classList.add("last-move");
         }
-        if (live && app.selectedSq === sqName) {
+        if (live && (app.selectedSq === sqName || app.premoveSelectedSq === sqName)) {
           sq.classList.add("selected");
+        }
+        if (live && app.premove && (app.premove.from === sqName || app.premove.to === sqName)) {
+          sq.classList.add("premove-sq");
         }
         if (checkSq === sqName) {
           sq.classList.add("in-check");
@@ -655,10 +665,16 @@
           pEl.textContent = PIECE_GLYPHS[piece] || "";
           sq.appendChild(pEl);
 
-          if (live && room.can_move && room.legal_moves[sqName]?.length) {
+          const canDragOwn =
+            live &&
+            ((room.can_move && room.legal_moves[sqName]?.length) ||
+              (canPremoveNow() && piece[0] === room.role));
+
+          if (canDragOwn) {
             sq.draggable = true;
             sq.addEventListener("dragstart", (e) => {
-              app.selectedSq = sqName;
+              if (room.can_move) app.selectedSq = sqName;
+              else app.premoveSelectedSq = sqName;
               e.dataTransfer.setData("text/plain", sqName);
             });
           }
@@ -669,12 +685,23 @@
           e.preventDefault();
           const fromSq = e.dataTransfer.getData("text/plain");
           if (fromSq && fromSq !== sqName) {
-            attemptMove(fromSq, sqName);
+            if (room.can_move) {
+              attemptMove(fromSq, sqName);
+            } else if (canPremoveNow()) {
+              queuePremove(fromSq, sqName);
+            }
           }
         });
 
         sq.addEventListener("contextmenu", (e) => {
           e.preventDefault();
+          if (app.premove || app.premoveSelectedSq) {
+            app.premove = null;
+            app.premoveSelectedSq = null;
+            showToast("Premove cancelled.");
+            renderBoard();
+            return;
+          }
           if (app.markedSquares.has(sqName)) app.markedSquares.delete(sqName);
           else app.markedSquares.add(sqName);
           renderBoard();
@@ -837,6 +864,44 @@
   }
 
   // -------------------------------------------------------------------------
+  // Premoves (Online & Bot Mode)
+  // -------------------------------------------------------------------------
+  function canPremoveNow() {
+    const room = app.room;
+    if (!room || !isViewingLive()) return false;
+    if (room.state.status !== "active") return false;
+    if (room.mode === "local") return false;
+    if (room.role !== "w" && room.role !== "b") return false;
+    if (room.mode === "online" && !(room.white_joined && room.black_joined)) return false;
+    return room.state.turn !== room.role;
+  }
+
+  function queuePremove(fromSq, toSq) {
+    if (!canPremoveNow() || fromSq === toSq) return;
+    const fc = FILES.indexOf(fromSq[0]);
+    const fr = 8 - Number(fromSq[1]);
+    const piece = app.room.state.board[fr]?.[fc];
+    if (!piece || piece[0] !== app.room.role) return;
+    app.premove = { from: fromSq, to: toSq };
+    app.premoveSelectedSq = null;
+    showToast(`Premove queued: ${fromSq} → ${toSq} (right-click to cancel)`);
+    renderBoard();
+  }
+
+  function tryExecutePremove() {
+    if (!app.premove || !app.room || !app.room.can_move || !isViewingLive()) return;
+    const { from, to } = app.premove;
+    app.premove = null;
+    app.premoveSelectedSq = null;
+    const legalTargets = app.room.legal_moves[from] || [];
+    if (legalTargets.includes(to)) {
+      sendMove(from, to, "Q");
+    } else {
+      renderBoard();
+    }
+  }
+
+  // -------------------------------------------------------------------------
   // Move Interaction & Pawn Promotion
   // -------------------------------------------------------------------------
   function handleSquareClick(sqName) {
@@ -850,7 +915,29 @@
     }
 
     const room = app.room;
-    if (!room || !room.can_move) {
+    if (!room) return;
+
+    // Premove flow when waiting for opponent / bot
+    if (!room.can_move) {
+      if (canPremoveNow()) {
+        const c = FILES.indexOf(sqName[0]);
+        const r = 8 - Number(sqName[1]);
+        const piece = room.state.board[r]?.[c];
+        if (app.premoveSelectedSq) {
+          if (app.premoveSelectedSq === sqName) {
+            app.premoveSelectedSq = null;
+            app.premove = null;
+          } else {
+            queuePremove(app.premoveSelectedSq, sqName);
+            return;
+          }
+        } else if (piece && piece[0] === room.role) {
+          app.premoveSelectedSq = sqName;
+        } else {
+          app.premove = null;
+          app.premoveSelectedSq = null;
+        }
+      }
       renderBoard();
       return;
     }
@@ -916,6 +1003,8 @@
 
   async function sendMove(fromSq, toSq, promotion = "Q") {
     app.selectedSq = null;
+    app.premove = null;
+    app.premoveSelectedSq = null;
     app.hintSquares = [];
     app.replayIndex = null;
     try {
