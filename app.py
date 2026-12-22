@@ -324,6 +324,59 @@ def api_get_room(code: str):
     return _no_cache({"room": _serialize_room(row, token)})
 
 
+@app.route("/api/rooms/<code>/restore", methods=["POST"])
+def api_restore_room(code: str):
+    """Rehydrate a room if a serverless container cold-started or local DB was reset."""
+    code = code.strip().upper()
+    data = request.get_json(silent=True) or {}
+    room_snap = data.get("room") or {}
+    token = (data.get("token") or "").strip()
+    state = room_snap.get("state")
+    if not isinstance(state, dict) or "board" not in state:
+        return _no_cache({"error": "Invalid room snapshot."}, 400)
+
+    now = time.time()
+    mode = room_snap.get("mode") or "local"
+    role = room_snap.get("role") or "w"
+    white_token = token if role in ("w", "both") else ("BOT" if mode == "bot" else "")
+    black_token = token if role in ("b", "both") else ("BOT" if mode == "bot" else "")
+
+    with get_connection() as conn:
+        exists = conn.execute("SELECT * FROM rooms WHERE code = ?", (code,)).fetchone()
+        if not exists:
+            conn.execute(
+                """
+                INSERT INTO rooms (
+                    code, mode, bot_difficulty, time_control_sec, increment_sec,
+                    white_name, black_name, white_token, black_token,
+                    white_time_ms, black_time_ms, last_move_ts,
+                    draw_offer_by, chat_json, state_json, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '', ?, ?, ?)
+                """,
+                (
+                    code,
+                    mode,
+                    room_snap.get("bot_difficulty") or "medium",
+                    int(room_snap.get("time_control_sec") or 0),
+                    int(room_snap.get("increment_sec") or 0),
+                    room_snap.get("white_name") or "White",
+                    room_snap.get("black_name") or "Black",
+                    white_token,
+                    black_token,
+                    int(room_snap.get("white_time_ms") or 0),
+                    int(room_snap.get("black_time_ms") or 0),
+                    now,
+                    json.dumps(room_snap.get("chat") or []),
+                    json.dumps(state),
+                    now,
+                ),
+            )
+            conn.commit()
+        row = conn.execute("SELECT * FROM rooms WHERE code = ?", (code,)).fetchone()
+
+    return _no_cache({"room": _serialize_room(row, token)})
+
+
 @app.route("/api/rooms/<code>/move", methods=["POST"])
 def api_make_move(code: str):
     code = code.strip().upper()

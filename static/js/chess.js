@@ -518,6 +518,11 @@
       const res = await fetch(
         `/api/rooms/${encodeURIComponent(app.code)}?token=${encodeURIComponent(app.token)}`
       );
+      if (res.status === 404) {
+        showToast("Room expired — returning to Lobby.");
+        leaveToLobby();
+        return;
+      }
       if (!res.ok) return;
       const data = await res.json();
       const prevCount = app.lastMoveCount;
@@ -1001,7 +1006,21 @@
     sendMove(fromSq, toSq, btn.dataset.promo);
   });
 
-  async function sendMove(fromSq, toSq, promotion = "Q") {
+  async function restoreRoomOnServer() {
+    if (!app.code || !app.room) return false;
+    try {
+      const res = await fetch(`/api/rooms/${encodeURIComponent(app.code)}/restore`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ token: app.token, room: app.room }),
+      });
+      return res.ok;
+    } catch {
+      return false;
+    }
+  }
+
+  async function sendMove(fromSq, toSq, promotion = "Q", retried = false) {
     app.selectedSq = null;
     app.premove = null;
     app.premoveSelectedSq = null;
@@ -1013,6 +1032,15 @@
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ token: app.token, from: fromSq, to: toSq, promotion }),
       });
+      if (res.status === 404 && !retried && app.room) {
+        const restored = await restoreRoomOnServer();
+        if (restored) {
+          return sendMove(fromSq, toSq, promotion, true);
+        }
+        showToast("Room expired — please start a new game.");
+        leaveToLobby();
+        return;
+      }
       const data = await res.json();
       if (!res.ok) {
         showToast(data.error || "Invalid move.");
